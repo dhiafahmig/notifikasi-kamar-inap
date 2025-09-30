@@ -128,4 +128,4 @@ class WhatsAppNotifier(BaseNotifier):
 
 ⏰ Notifikasi: {datetime.now().strftime('%d/%m/%Y %H:%M WIB')}
 
-_Notifikasi otomatis SIAK-RSBW_"""
+_Notifikasi otomatis Kamar Inap-RSBW_"""
