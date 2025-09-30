@@ -7,40 +7,35 @@ class PatientQueries:
         self.db_manager = db_manager
         self.logger = logging.getLogger(__name__)
 
-    # ----------------------------------------------------------- #
-    # PENDING NOTIFICATIONS #
-    # ----------------------------------------------------------- #
-
     def get_pending_notifications(self) -> List[Dict]:
-        """Ambil notifikasi (status=pending) + info kamar & bangsal + WhatsApp ONLY."""
+        """Get pending notifications from queue"""
         query = """
-        SELECT 
-            nq.id AS notification_id,
+        SELECT
+            nq.id as notification_id,
             nq.no_rawat,
             nq.notification_type,
-            nq.created_at AS notification_time,
+            nq.created_at as notification_time,
             ki.kd_kamar,
-            kr.kd_bangsal,
-            b.nm_bangsal,
             ki.diagnosa_awal,
             ki.tgl_masuk,
-            rp.no_rkm_medis,
             p.nm_pasien,
+            p.no_rkm_medis,
             CASE 
                 WHEN p.jk = 'L' THEN 'Laki-laki'
                 WHEN p.jk = 'P' THEN 'Perempuan'
                 ELSE 'Tidak Diketahui'
-            END AS jenis_kelamin,
+            END as jenis_kelamin,
             d.nm_dokter,
-            d.no_telp AS whatsapp_number  -- ✅ HANYA WHATSAPP
+            d.telegram_id,
+            d.no_telp as whatsapp_number,
+            COALESCE(pj.png_jawab, 'N/A') as penanggung_jawab
         FROM notification_queue nq
         JOIN kamar_inap ki ON nq.no_rawat = ki.no_rawat
-        JOIN kamar kr ON ki.kd_kamar = kr.kd_kamar  
-        JOIN bangsal b ON kr.kd_bangsal = b.kd_bangsal
         JOIN reg_periksa rp ON ki.no_rawat = rp.no_rawat
         JOIN pasien p ON rp.no_rkm_medis = p.no_rkm_medis
         JOIN dpjp_ranap dr ON ki.no_rawat = dr.no_rawat
         JOIN dokter d ON dr.kd_dokter = d.kd_dokter
+        LEFT JOIN penjab pj ON rp.kd_pj = pj.kd_pj
         WHERE nq.status = 'pending'
         ORDER BY nq.created_at ASC
         LIMIT 10
@@ -52,71 +47,66 @@ class PatientQueries:
                 cursor.execute(query)
                 notifications = cursor.fetchall()
                 cursor.close()
-                self.logger.info("📊 Found %s pending notifications", len(notifications))
+                
+                self.logger.info(f"📊 Found {len(notifications)} pending notifications")
                 return notifications
+        
         except Exception as e:
-            self.logger.error("❌ Error fetching notifications: %s", e)
+            self.logger.error(f"❌ Error fetching notifications: {e}")
             return []
 
-    # ----------------------------------------------------------- #
-    def update_notification_status(
-        self, notification_id: int, status: str, error_message: str | None = None
-    ):
-        """Perbarui status notifikasi di queue."""
+    def update_notification_status(self, notification_id: int, status: str, error_message: str = None):
+        """Update notification status in queue"""
         try:
             with self.db_manager.get_connection() as conn:
                 cursor = conn.cursor()
-                if status == "sent":
-                    cursor.execute(
-                        """
-                        UPDATE notification_queue 
-                        SET status = %s, sent_at = NOW()
-                        WHERE id = %s
-                        """,
-                        (status, notification_id),
-                    )
-                elif status == "failed":
-                    cursor.execute(
-                        """
-                        UPDATE notification_queue 
-                        SET status = %s,
-                            retry_count = retry_count + 1,
-                            error_message = %s
-                        WHERE id = %s
-                        """,
-                        (status, error_message, notification_id),
-                    )
+                
+                if status == 'sent':
+                    query = """
+                    UPDATE notification_queue 
+                    SET status = %s, sent_at = NOW()
+                    WHERE id = %s
+                    """
+                    cursor.execute(query, (status, notification_id))
+                elif status == 'failed':
+                    query = """
+                    UPDATE notification_queue 
+                    SET status = %s, retry_count = retry_count + 1, error_message = %s
+                    WHERE id = %s
+                    """
+                    cursor.execute(query, (status, error_message, notification_id))
+                
                 conn.commit()
                 cursor.close()
+        
         except Exception as e:
-            self.logger.error("❌ Error updating notification status: %s", e)
+            self.logger.error(f"❌ Error updating notification status: {e}")
 
-    # ----------------------------------------------------------- #
-    # LEGACY POLLING (opsional) #
-    # ----------------------------------------------------------- #
-    
     def get_new_inpatients(self, since: datetime) -> List[Dict]:
-        """Polling langsung kamar_inap—WhatsApp ONLY."""
+        """Get new inpatients since specified time"""
         query = """
-        SELECT 
+        SELECT
             ki.no_rawat,
             ki.kd_kamar,
             ki.diagnosa_awal,
             ki.tgl_masuk,
-            rp.no_rkm_medis,
             p.nm_pasien,
+            p.no_rkm_medis,
             CASE 
                 WHEN p.jk = 'L' THEN 'Laki-laki'
                 WHEN p.jk = 'P' THEN 'Perempuan'
                 ELSE 'Tidak Diketahui'
-            END AS jenis_kelamin,
+            END as jenis_kelamin,
             d.nm_dokter,
-            d.no_telp AS whatsapp_number  -- ✅ HANYA WHATSAPP
+            d.telegram_id,
+            d.no_telp as whatsapp_number,
+            COALESCE(pj.png_jawab, 'N/A') as penanggung_jawab
         FROM kamar_inap ki
-        JOIN reg_periksa rp ON ki.no_rawat = rp.no_rawat  
+        JOIN reg_periksa rp ON ki.no_rawat = rp.no_rawat
         JOIN pasien p ON rp.no_rkm_medis = p.no_rkm_medis
         JOIN dpjp_ranap dr ON ki.no_rawat = dr.no_rawat
         JOIN dokter d ON dr.kd_dokter = d.kd_dokter
+        LEFT JOIN penjab pj ON rp.kd_pj = pj.kd_pj
         WHERE ki.tgl_masuk > %s
         ORDER BY ki.tgl_masuk DESC
         """
@@ -127,47 +117,10 @@ class PatientQueries:
                 cursor.execute(query, (since,))
                 patients = cursor.fetchall()
                 cursor.close()
-                self.logger.info("📊 Found %s patients since %s", len(patients), since)
+                
+                self.logger.info(f"📊 Found {len(patients)} patients since {since}")
                 return patients
+        
         except Exception as e:
-            self.logger.error("❌ Error fetching patients: %s", e)
+            self.logger.error(f"❌ Error fetching patients: {e}")
             return []
-
-    # ----------------------------------------------------------- #
-    # CREATE NOTIFICATION FOR TRIGGER #
-    # ----------------------------------------------------------- #
-    
-    def create_notification(self, no_rawat: str, notification_type: str = 'new_patient_dpjp') -> bool:
-        """Create new notification in queue."""
-        try:
-            with self.db_manager.get_connection() as conn:
-                cursor = conn.cursor()
-                
-                # Check if notification already exists
-                check_query = """
-                SELECT id FROM notification_queue 
-                WHERE no_rawat = %s AND notification_type = %s 
-                AND status IN ('pending', 'sent')
-                """
-                cursor.execute(check_query, (no_rawat, notification_type))
-                
-                if cursor.fetchone():
-                    self.logger.info(f"📋 Notification already exists for {no_rawat}")
-                    cursor.close()
-                    return False
-                
-                # Insert new notification
-                insert_query = """
-                INSERT INTO notification_queue (no_rawat, notification_type, status, created_at)
-                VALUES (%s, %s, 'pending', NOW())
-                """
-                cursor.execute(insert_query, (no_rawat, notification_type))
-                conn.commit()
-                cursor.close()
-                
-                self.logger.info(f"✅ Created notification for {no_rawat}")
-                return True
-                
-        except Exception as e:
-            self.logger.error(f"❌ Error creating notification: {e}")
-            return False

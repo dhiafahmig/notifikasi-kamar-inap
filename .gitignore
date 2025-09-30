@@ -5,3 +5,6 @@ scripts/test_kirimi_correct.py
 scripts/test_whatsapp.py
 Notifikasi Rawat Inap.bat
 notifikasi_lock.pid
+src/database/__pycache__/queries.cpython-313.pyc
+src/notifiers/__pycache__/whatsapp.cpython-313.pyc
+
